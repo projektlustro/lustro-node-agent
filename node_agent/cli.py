@@ -83,7 +83,9 @@ _AUTHORITY_SUMMARIES = {
     "settled-404": "work unit no longer known to Core; nothing stored",
     "settled-409": "work unit already settled; nothing stored",
     # Legacy Core receipt: stored, but no Core signature was offered.
-    "legacy-unsigned-ack": "stored by a legacy Core receipt (unsigned)",
+    "legacy-unsigned-ack": (
+        "stored by an UNSIGNED legacy Core receipt (not verified)"
+    ),
 }
 
 
@@ -225,7 +227,9 @@ def _run_single(args: argparse.Namespace, client: NodeAgentClient) -> tuple[int,
         _print_ok(f"terminal receipt; work unit ended ({disposition})")
         return 0, True
     authority = result["authority"]
-    if authority.startswith("settled-"):
+    if authority == "legacy-unsigned-ack":
+        _print_ok(f"unsigned receipt accepted (authority={authority})")
+    elif authority.startswith("settled-"):
         _print_ok(f"no new acknowledgement (authority={authority})")
     else:
         _print_ok(f"Core acknowledgement verified (authority={authority})")
