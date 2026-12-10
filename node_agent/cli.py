@@ -82,6 +82,8 @@ _AUTHORITY_SUMMARIES = {
     # next tick simply pulls fresh work.
     "settled-404": "work unit no longer known to Core; nothing stored",
     "settled-409": "work unit already settled; nothing stored",
+    # Legacy Core receipt: stored, but no Core signature was offered.
+    "legacy-unsigned-ack": "stored by a legacy Core receipt (unsigned)",
 }
 
 
@@ -107,7 +109,7 @@ def _print_result(
     print("  " + "-" * 52)
     print(f"  label:     {label}")
     print(f"  score:     {score:.3f}")
-    if is_disinfo and authority == "authoritative-v1":
+    if is_disinfo and authority in {"authoritative-v1", "legacy-unsigned-ack"}:
         verdict = "⚠ DISINFORMATION DETECTED"
     elif is_disinfo:
         verdict = "⚠ NON-AUTHORITATIVE CLASSIFICATION"

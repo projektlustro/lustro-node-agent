@@ -119,6 +119,12 @@ _SUCCESS_AUTHORITIES = frozenset(
         "non-authoritative-local-stub",
     }
 )
+# The deployed Core still answers a result POST with the legacy unsigned body
+# ``{"accepted": true, "wu_id": <id>}``. Accepting it is a transitional
+# concession: it proves only that the Core stored the result, not that the Core
+# signed the receipt. It is labelled distinctly so logs and the CLI never claim
+# a verified acknowledgement it does not have.
+LEGACY_UNSIGNED_ACK_AUTHORITY = "legacy-unsigned-ack"
 # The WU payload text is adversary-controlled (it originates from scraped
 # content). Cap the length we ever hand to the classifier so a giant `text`
 # field can't drive the volunteer's CPU/RAM to exhaustion.
@@ -492,36 +498,51 @@ class NodeAgentClient:
             return None
         try:
             ack = response.json()
-            if not isinstance(ack, dict) or set(ack) != {
-                "accepted",
-                "wu_id",
-                "authority",
-                "agent_pubkey",
-                "agent_sig",
-                "core_pubkey_id",
-                "core_sig",
-            }:
-                return None
-            if (
-                ack["accepted"] is not True
-                or ack["wu_id"] != pending["wu_id"]
-                or ack["authority"] not in _SUCCESS_AUTHORITIES
-                or ack["agent_pubkey"] != result_body["agent_pubkey"]
-                or ack["agent_sig"] != result_body["agent_sig"]
-                or not isinstance(ack["core_pubkey_id"], str)
-            ):
-                return None
-            core_sig = base64.b64decode(ack["core_sig"], validate=True)
-            if len(core_sig) != 64 or base64.b64encode(core_sig).decode() != ack["core_sig"]:
-                return None
-            verify_wu_signature(
-                canonical_success_ack_bytes(ack),
-                core_sig,
-                ack["core_pubkey_id"],
-            )
         except Exception:
             return None
-        return ack
+        if isinstance(ack, dict) and set(ack) == {
+            "accepted",
+            "wu_id",
+            "authority",
+            "agent_pubkey",
+            "agent_sig",
+            "core_pubkey_id",
+            "core_sig",
+        }:
+            try:
+                if (
+                    ack["accepted"] is not True
+                    or ack["wu_id"] != pending["wu_id"]
+                    or ack["authority"] not in _SUCCESS_AUTHORITIES
+                    or ack["agent_pubkey"] != result_body["agent_pubkey"]
+                    or ack["agent_sig"] != result_body["agent_sig"]
+                    or not isinstance(ack["core_pubkey_id"], str)
+                ):
+                    return None
+                core_sig = base64.b64decode(ack["core_sig"], validate=True)
+                if (
+                    len(core_sig) != 64
+                    or base64.b64encode(core_sig).decode() != ack["core_sig"]
+                ):
+                    return None
+                verify_wu_signature(
+                    canonical_success_ack_bytes(ack),
+                    core_sig,
+                    ack["core_pubkey_id"],
+                )
+            except Exception:
+                return None
+            return ack
+        # Legacy Core: store-only receipt, no signature. Accepted only when it
+        # unambiguously refers to the work unit we submitted.
+        if (
+            isinstance(ack, dict)
+            and set(ack) == {"accepted", "wu_id"}
+            and ack.get("accepted") is True
+            and ack.get("wu_id") == pending.get("wu_id")
+        ):
+            return {"authority": LEGACY_UNSIGNED_ACK_AUTHORITY}
+        return None
 
     def _accept_terminal_result(
         self, response: Any, pending: dict[str, Any], result_body: dict[str, Any]
