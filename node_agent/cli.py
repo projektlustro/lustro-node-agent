@@ -69,16 +69,29 @@ def _print_fail(msg: str) -> None:
     print(f"      ✗ {msg}", file=sys.stderr)
 
 
+_AUTHORITY_SUMMARIES = {
+    "authoritative-v1": "stored as detection record (pending_review)",
+    "shadow-non-authoritative": (
+        "stored as non-authoritative shadow; no detection created"
+    ),
+    "non-authoritative-local-stub": (
+        "local stub only; no detection created"
+    ),
+    # Terminal settlements: a persisted result replayed after Core forgot the
+    # work unit (404) or already consumed it (409). Nothing is stored and the
+    # next tick simply pulls fresh work.
+    "settled-404": "work unit no longer known to Core; nothing stored",
+    "settled-409": "work unit already settled; nothing stored",
+}
+
+
 def _authority_summary(authority: str) -> str:
-    return {
-        "authoritative-v1": "stored as detection record (pending_review)",
-        "shadow-non-authoritative": (
-            "stored as non-authoritative shadow; no detection created"
-        ),
-        "non-authoritative-local-stub": (
-            "local stub only; no detection created"
-        ),
-    }[authority]
+    # An unrecognised authority must never crash the tick: `settled-404` did,
+    # because the map was indexed directly and a rebuilt Core issues statuses
+    # the client was not compiled against.
+    return _AUTHORITY_SUMMARIES.get(
+        authority, f"unrecognised authority {authority!r}; nothing stored"
+    )
 
 
 def _print_result(
@@ -210,7 +223,10 @@ def _run_single(args: argparse.Namespace, client: NodeAgentClient) -> tuple[int,
         _print_ok(f"terminal receipt; work unit ended ({disposition})")
         return 0, True
     authority = result["authority"]
-    _print_ok(f"Core acknowledgement verified (authority={authority})")
+    if authority.startswith("settled-"):
+        _print_ok(f"no new acknowledgement (authority={authority})")
+    else:
+        _print_ok(f"Core acknowledgement verified (authority={authority})")
 
     text_preview = result.get("text_preview", "")
 
