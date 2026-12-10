@@ -121,10 +121,13 @@ _SUCCESS_AUTHORITIES = frozenset(
 )
 # The deployed Core still answers a result POST with the legacy unsigned body
 # ``{"accepted": true, "wu_id": <id>}``. Accepting it is a transitional
-# concession: it proves only that the Core stored the result, not that the Core
-# signed the receipt. It is labelled distinctly so logs and the CLI never claim
-# a verified acknowledgement it does not have.
+# concession, so it is OFF by default and must be requested explicitly
+# (``LUSTRO_ALLOW_LEGACY_UNSIGNED_ACK=1``) by the operator of an affected
+# deployment. It proves only that the Core stored the result, never that the
+# Core signed the receipt; it is labelled distinctly so logs and the CLI cannot
+# claim a verified acknowledgement.
 LEGACY_UNSIGNED_ACK_AUTHORITY = "legacy-unsigned-ack"
+LEGACY_UNSIGNED_ACK_ENV = "LUSTRO_ALLOW_LEGACY_UNSIGNED_ACK"
 # The WU payload text is adversary-controlled (it originates from scraped
 # content). Cap the length we ever hand to the classifier so a giant `text`
 # field can't drive the volunteer's CPU/RAM to exhaustion.
@@ -533,10 +536,12 @@ class NodeAgentClient:
             except Exception:
                 return None
             return ack
-        # Legacy Core: store-only receipt, no signature. Accepted only when it
+        # Legacy Core: store-only receipt, no signature. Accepted only when the
+        # operator explicitly opted this deployment in AND the body
         # unambiguously refers to the work unit we submitted.
         if (
-            isinstance(ack, dict)
+            os.environ.get(LEGACY_UNSIGNED_ACK_ENV) == "1"
+            and isinstance(ack, dict)
             and set(ack) == {"accepted", "wu_id"}
             and ack.get("accepted") is True
             and ack.get("wu_id") == pending.get("wu_id")
