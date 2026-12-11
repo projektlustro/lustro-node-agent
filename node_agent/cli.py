@@ -13,6 +13,7 @@ import os
 import shutil
 import sys
 import textwrap
+import time
 from pathlib import Path
 
 from node_agent.classifier import ModelClassifier, StubClassifier
@@ -68,8 +69,39 @@ def _print_fail(msg: str) -> None:
     print(f"      ✗ {msg}", file=sys.stderr)
 
 
-def _print_result(labels: list[str], score: float, text_preview: str) -> None:
-    """Print the classification result with context."""
+_AUTHORITY_SUMMARIES = {
+    "authoritative-v1": "stored as detection record (pending_review)",
+    "shadow-non-authoritative": (
+        "stored as non-authoritative shadow; no detection created"
+    ),
+    "non-authoritative-local-stub": (
+        "local stub only; no detection created"
+    ),
+    # Terminal settlements: a persisted result replayed after Core forgot the
+    # work unit (404) or already consumed it (409). Nothing is stored and the
+    # next tick simply pulls fresh work.
+    "settled-404": "work unit no longer known to Core; nothing stored",
+    "settled-409": "work unit already settled; nothing stored",
+    # Legacy Core receipt: stored, but no Core signature was offered.
+    "legacy-unsigned-ack": (
+        "stored by an UNSIGNED legacy Core receipt (not verified)"
+    ),
+}
+
+
+def _authority_summary(authority: str) -> str:
+    # An unrecognised authority must never crash the tick: `settled-404` did,
+    # because the map was indexed directly and a rebuilt Core issues statuses
+    # the client was not compiled against.
+    return _AUTHORITY_SUMMARIES.get(
+        authority, f"unrecognised authority {authority!r}; nothing stored"
+    )
+
+
+def _print_result(
+    labels: list[str], score: float, text_preview: str, authority: str
+) -> None:
+    """Print the classification result with its verified Core authority."""
     label = labels[0] if labels else "unknown"
     is_disinfo = label != "benign" and score >= 0.6
 
@@ -77,17 +109,23 @@ def _print_result(labels: list[str], score: float, text_preview: str) -> None:
     print("  " + "-" * 52)
     print("  CLASSIFICATION RESULT")
     print("  " + "-" * 52)
-    print(f"  label:    {label}")
-    print(f"  score:    {score:.3f}")
-    print(f"  verdict:  {'⚠ DISINFORMATION DETECTED' if is_disinfo else '✓ benign'}")
+    print(f"  label:     {label}")
+    print(f"  score:     {score:.3f}")
+    if is_disinfo and authority in {"authoritative-v1", "legacy-unsigned-ack"}:
+        verdict = "⚠ DISINFORMATION DETECTED"
+    elif is_disinfo:
+        verdict = "⚠ NON-AUTHORITATIVE CLASSIFICATION"
+    else:
+        verdict = "✓ benign classification"
+    print(f"  verdict:   {verdict}")
+    print(f"  authority: {authority}")
+    print(f"  storage:   {_authority_summary(authority)}")
     print()
     print("  classified text (first 200 chars):")
     for line in textwrap.wrap(text_preview[:200], width=50):
         print(f"    {line}")
     print()
     print("  " + "-" * 52)
-    print(f"  result submitted to core → stored as detection (pending_review)")
-    print()
 
 
 def _print_next_steps() -> None:
@@ -98,6 +136,7 @@ def _print_next_steps() -> None:
     print("    docker run --rm --pull=always --platform linux/amd64 \\")
     print("      -v ~/.lustro-node-agent:/agent/.lustro-node-agent \\")
     print("      -e LUSTRO_NODE_EDGE_URL=https://projektlustro.eu \\")
+    print("      -e LUSTRO_NODE_TENANT=pl \\")
     print("      ghcr.io/projektlustro/node-agent:latest")
     print()
     print("  • Schedule in cron for continuous participation:")
@@ -120,6 +159,8 @@ def cmd_run(args: argparse.Namespace) -> int:
         return 2
     keys = ensure_keypair(DEFAULT_KEY_PATH)
     joblog = JobLog(DEFAULT_JOBLOG_PATH)
+    if getattr(args, "enable_scraping", False):
+        os.environ["LUSTRO_NODE_SCRAPING_ENABLED"] = "1"
     # ``--stub`` exists only for the offline protocol test suite.  Production
     # runs are model-only and fail closed when the signed artifact is absent.
     try:
@@ -134,6 +175,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         joblog=joblog,
         seen_path=DEFAULT_SEEN_PATH,
         participant_token=os.environ.get("LUSTRO_NODE_TOKEN", ""),
+        tenant=getattr(args, "tenant", None),
     )
     registered_path = STATE_DIR / "registered"
     is_registered = registered_path.exists()
@@ -161,15 +203,39 @@ def cmd_run(args: argparse.Namespace) -> int:
         _print_step(1, "Agent already registered")
         _print_ok(f"key {pubkey[:16]}... loaded from disk")
 
+    if not args.loop:
+        rc, _ = _run_single(args, client)
+        return rc
+    return _run_loop(args, client)
+
+
+MAX_LOOP_ERRORS = 60
+MAX_ERROR_SLEEP = 60
+
+
+def _run_single(args: argparse.Namespace, client: NodeAgentClient) -> tuple[int, bool]:
+    """Run one pull cycle. Returns (rc, had_work)."""
     _print_step(2, "Pulling work unit from core")
     result = client.pull_and_process()
     if result is None:
         print("      → no work available right now")
         print()
         _print_next_steps()
-        return 0
+        return 0, False
 
-    _print_ok(f"received (labels={result['labels']} score={result['score']})")
+    had_work = result.get("terminal") is not True
+
+    if result.get("terminal") is True:
+        disposition = result.get("disposition", "unknown")
+        _print_ok(f"terminal receipt; work unit ended ({disposition})")
+        return 0, True
+    authority = result["authority"]
+    if authority == "legacy-unsigned-ack":
+        _print_ok(f"unsigned receipt accepted (authority={authority})")
+    elif authority.startswith("settled-"):
+        _print_ok(f"no new acknowledgement (authority={authority})")
+    else:
+        _print_ok(f"Core acknowledgement verified (authority={authority})")
 
     text_preview = result.get("text_preview", "")
 
@@ -177,11 +243,84 @@ def cmd_run(args: argparse.Namespace) -> int:
     _print_ok(f"multilingual E5 model → {result['labels'][0]} ({result['score']:.3f})")
 
     _print_step(4, "Submitting signed result to core")
-    _print_ok("accepted → stored as detection (pending_review)")
+    _print_ok(f"accepted → {_authority_summary(authority)}")
 
-    _print_result(result["labels"], result["score"], text_preview)
+    _print_result(result["labels"], result["score"], text_preview, authority)
     _print_next_steps()
+    return 0, True
+
+
+def _run_loop(args: argparse.Namespace, client: NodeAgentClient) -> int:
+    if args.interval <= 0:
+        print("error: --interval must be positive", file=sys.stderr)
+        return 2
+    if args.exit_after_no_work_seconds is not None and args.exit_after_no_work_seconds <= 0:
+        print("error: --exit-after-no-work-seconds must be positive", file=sys.stderr)
+        return 2
+    consecutive_errors = 0
+    no_work_since: float | None = None
+    while True:
+        cycle_start = time.monotonic()
+        got_work = False
+        errored = False
+        try:
+            rc, got_work = _run_single(args, client)
+            consecutive_errors = 0
+            if rc != 0:
+                return rc
+        except KeyboardInterrupt:
+            raise
+        except Exception as exc:
+            errored = True
+            consecutive_errors += 1
+            _print_fail(
+                f"cycle failed ({consecutive_errors}/{MAX_LOOP_ERRORS}): "
+                f"{type(exc).__name__}: {exc}"
+            )
+            if consecutive_errors >= MAX_LOOP_ERRORS:
+                return 1
+            if args.exit_after_no_work_seconds is not None:
+                no_work_since = None
+            time.sleep(min(args.interval * consecutive_errors, MAX_ERROR_SLEEP))
+            continue
+        if args.exit_after_no_work_seconds is not None:
+            if got_work or errored:
+                no_work_since = None
+            elif no_work_since is None:
+                no_work_since = cycle_start
+            elif cycle_start - no_work_since >= args.exit_after_no_work_seconds:
+                return 0
+        time.sleep(args.interval)
+
+
+def cmd_v2_run(args: argparse.Namespace) -> int:
+    from node_agent.v2 import EmbeddingHandlers, V2Client
+
+    tags = [tag.strip() for value in args.tags for tag in value.split(",") if tag.strip()]
+    if not tags:
+        _print_fail("at least one worker tag is required")
+        return 2
+    client = None
+    try:
+        keys = ensure_keypair(args.key_file)
+        handlers = EmbeddingHandlers(tags)
+        client = V2Client(
+            args.core,
+            keys,
+            tags=tags,
+            handlers=handlers,
+            role_fallback_seconds=args.role_fallback_seconds,
+        )
+        client.run(once=args.once, idle_sleep=args.idle_sleep)
+    except Exception as exc:
+        _print_fail(f"v2 worker failed: {type(exc).__name__}: {exc}")
+        return 2
+    finally:
+        if client is not None:
+            client.close()
     return 0
+
+
 
 
 def cmd_dump_log(args: argparse.Namespace) -> int:
@@ -257,10 +396,50 @@ def build_parser() -> argparse.ArgumentParser:
     run_p = sub.add_parser("run", help="pull and process the next work unit")
     run_p.add_argument("--edge", help="edge base URL (or LUSTRO_NODE_EDGE_URL)")
     run_p.add_argument(
+        "--tenant",
+        help="two-letter tenant code (or LUSTRO_NODE_TENANT; default pl)",
+    )
+    run_p.add_argument(
         "--stub", action="store_true",
         help="use the stub classifier (for tests / smoke runs)"
     )
+    run_p.add_argument(
+        "--enable-scraping", action="store_true",
+        help="opt in to authenticated direct scraping (separate profile; "
+        "default remains edge-only). Signed manifest + lease rules apply."
+    )
+    run_p.add_argument(
+        "--once", action="store_true",
+        help="claim at most one compatible work unit and exit "
+        "(bounded adapter for verified ephemeral/Serverless paths; plan §1a.4)"
+    )
+    run_p.add_argument(
+        "--loop", action="store_true",
+        help="keep running: poll-pull-sleep until killed; transient errors "
+        "back off, MAX_LOOP_ERRORS consecutive failures exit non-zero"
+    )
+    run_p.add_argument(
+        "--interval", type=float, default=300.0,
+        help="seconds between poll cycles in --loop mode (default 300)"
+    )
+    run_p.add_argument(
+        "--exit-after-no-work-seconds", type=float, default=None,
+        help="--loop only: exit 0 once no work has been returned continuously "
+        "for this long (drain-then-exit for ephemeral workers)"
+    )
     run_p.set_defaults(func=cmd_run)
+
+    v2_p = sub.add_parser("v2", help="run the signed Core v2 worker")
+    v2_sub = v2_p.add_subparsers(dest="v2_command", required=True)
+    v2_run_p = v2_sub.add_parser("run", help="claim and process Core v2 work")
+    v2_run_p.add_argument("--core", required=True, help="Core base URL")
+    v2_run_p.add_argument("--key-file", required=True, help="local Ed25519 private key")
+    v2_run_p.add_argument("--tags", nargs="+", action="extend", required=True, help="worker capability tags")
+    v2_run_p.add_argument("--role-fallback-seconds", type=int)
+    v2_run_p.add_argument("--once", action="store_true", help="process at most one work unit")
+    v2_run_p.add_argument("--idle-sleep", type=float, default=5, help="seconds between empty claims")
+    v2_run_p.set_defaults(func=cmd_v2_run)
+
 
     dump_p = sub.add_parser("dump-log", help="print the local job log")
     dump_p.set_defaults(func=cmd_dump_log)
