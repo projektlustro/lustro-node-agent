@@ -60,6 +60,7 @@ class HttpxBackend:
     def get(self, url: str) -> _Response:
         return self._client.get(url)
 
+
     def post(self, url: str, json: Any) -> _Response:
         return self._client.post(url, json=json)
     
@@ -211,7 +212,6 @@ class FetchBackend:
         if body is not None:
             opts["body"] = body
             opts["headers"] = {"Content-Type": "application/json"}
-        
         opts_js = _to_js_object(opts)
         
         try:
@@ -242,6 +242,7 @@ class FetchBackend:
 
     def get(self, url: str) -> _FetchResponse:
         return self._fetch(url, method="GET", body=None)
+
 
     def post(self, url: str, json: Any) -> _FetchResponse:
         return self._fetch(url, method="POST", body=js_dumps(json))
