@@ -140,6 +140,7 @@ def test_cli_dump_log_and_leave(tmp_path, monkeypatch, capsys):
             "score": 0.9,
             "text_preview": "SCRAPED_POST_TEXT",
             "result_body": {"agent_sig": "RESULT_SIGNATURE"},
+            "nested": [[{"agent_sig": "NESTED_SIGNATURE", "text_preview": "NESTED_TEXT", "raw": "NESTED_RAW"}]],
         }
     )
     JobLog(joblog_path).append(
@@ -156,6 +157,9 @@ def test_cli_dump_log_and_leave(tmp_path, monkeypatch, capsys):
     assert "SCRAPED_POST_TEXT" not in out
     assert "RESULT_SIGNATURE" not in out
     assert "RAW_ADVERSARY_CONTENT" not in out
+    assert "NESTED_SIGNATURE" not in out
+    assert "NESTED_TEXT" not in out
+    assert "NESTED_RAW" not in out
 
     # leave deletes EVERYTHING in one command.
     assert cli.main(["leave"]) == 0

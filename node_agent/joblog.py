@@ -19,24 +19,22 @@ DEFAULT_JOBLOG_PATH = Path.home() / ".lustro-node-agent" / "joblog.jsonl"
 _SENSITIVE_KEYS = frozenset({"text_preview", "raw", "agent_sig"})
 
 
+def _public_value(value):
+    """Recursively redact dict keys inside arbitrarily nested lists/dicts."""
+    if isinstance(value, dict):
+        return {
+            key: _public_value(item)
+            for key, item in value.items()
+            if key not in _SENSITIVE_KEYS
+        }
+    if isinstance(value, list):
+        return [_public_value(item) for item in value]
+    return value
+
+
 def public_record(record: dict) -> dict:
     """Return a recursively redacted copy safe for default inspection."""
-    if not isinstance(record, dict):
-        return record
-    cleaned: dict = {}
-    for key, value in record.items():
-        if key in _SENSITIVE_KEYS:
-            continue
-        if isinstance(value, dict):
-            cleaned[key] = public_record(value)
-        elif isinstance(value, list):
-            cleaned[key] = [
-                public_record(item) if isinstance(item, dict) else item
-                for item in value
-            ]
-        else:
-            cleaned[key] = value
-    return cleaned
+    return _public_value(record)
 
 
 class JobLog:
