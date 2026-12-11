@@ -102,7 +102,7 @@ def test_ship_logs_signs_and_post_advances_cursor(wasm_env):
     node = _make_node(wasm_env)
     # Seed joblog rows with scraper content that must be stripped.
     idb._data["joblog"] = json.dumps([
-        {"ts": 1700000000.0, "event": "wu_processed", "wu_id": "w1", "text_preview": "SECRET", "raw": "RAW"},
+        {"ts": 1700000000.0, "event": "wu_processed", "wu_id": "w1", "text_preview": "SECRET", "raw": "RAW", "result_body": {"agent_sig": "SIGNATURE"}},
         {"ts": 1700000001.0, "event": "no_work"},
     ])
     fetch.status = 200
@@ -113,10 +113,11 @@ def test_ship_logs_signs_and_post_advances_cursor(wasm_env):
     url, body = fetch.posts[0]
     assert url.endswith("/v1/wu/node-logs")
     assert body["agent_pubkey"] == node.pubkey()
-    # batch_bytes must have text_preview AND raw stripped.
+    # batch_bytes must have scraped content and signatures stripped.
     batch = json.loads(_b64(body["batch_bytes"]))
     assert "text_preview" not in batch[0]
     assert "raw" not in batch[0]
+    assert "agent_sig" not in batch[0]["result_body"]
     # Signature must verify over the exact batch_bytes.
     ring = PureKeyring(node._seed)
     assert ring.sign(_b64(body["batch_bytes"])) == _b64(body["agent_sig"])

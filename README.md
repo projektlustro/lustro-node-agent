@@ -52,11 +52,13 @@ POST /v1/wu/{id}/result     <- WorkUnitResult {labels, score, agent_pubkey, agen
 0. **Register** (first run only): POST your local public key to
    `/v1/wu/register-agent`. A production core gates this behind a single-use
    operator invite: set `LUSTRO_NODE_INVITE_TOKEN` to the token you were issued
-   and the agent forwards it in the register body. A dev/local core leaves
-   registration open, so the token is optional there. If registration fails
-   (e.g. the edge is unreachable, the invite is missing/invalid, or the edge
-   returns a server error), `run` exits with a clear error naming this URL —
-   that's what you're seeing if this is the first thing that fails.
+   and the agent forwards it in the register body. The CLI never falls back to
+   the browser nonce path: without an invite it sends only the public key and
+   lets the core refuse. A dev/local core leaves registration open, so the
+   token is optional there. If registration fails (e.g. the edge is
+   unreachable, the invite is missing/invalid, or the edge returns a server
+   error), `run` exits with a clear error naming this URL — that's what you're
+   seeing if this is the first thing that fails.
 1. **Pull** the next work unit from the edge.
 2. **Verify** `core_sig` against the pinned core public key (reject on key-id
    mismatch or bad signature).
@@ -116,10 +118,15 @@ docker run --rm --pull=always --platform linux/amd64 \
   -e LUSTRO_NODE_TOKEN=REPLACE_WITH_NODE_TOKEN \
   ghcr.io/projektlustro/node-agent:latest
 
-# 3. Inspect every job you've processed (radical inspectability)
+# 3. Inspect every job you've processed (privacy-safe audit view)
 docker run --rm --pull=always --platform linux/amd64 -v ~/.lustro-node-agent:/agent/.lustro-node-agent \
   ghcr.io/projektlustro/node-agent:latest dump-log
 ```
+
+`dump-log` and `serve-log` show a privacy-safe projection of the job log:
+event metadata, work-unit ids, labels, scores and statuses. They omit scraped
+text previews, raw malformed lines and result signatures. The append-only
+`joblog.jsonl` remains on disk with `0600` permissions for your own audit.
 
 Production images are published only by a push to `main`. Tags and feature
 branches may be used for source organization and CI, but they cannot publish a
@@ -202,14 +209,14 @@ docker run --rm --pull=always \
   ghcr.io/projektlustro/node-agent:latest serve-log --host 0.0.0.0 --no-open
 ```
 
-**serve-log security note**: the dashboard exposes the same data that is
-normally protected by the `0600` permissions on `joblog.jsonl` to any process
-running as your user (and, with `--host 0.0.0.0`, to the local network). It
-rejects requests whose `Host` header is a DNS name rather than a literal IP
-address or `localhost`, as defence against DNS-rebinding attacks from a
-malicious web page you have open in another tab — but it is still a local
-inspectability convenience, not part of the classifier loop's outbound-only
-guarantee.
+**serve-log security note**: the dashboard exposes a privacy-safe projection
+of the job log (no scraped text previews, raw malformed lines or signatures)
+to any process running as your user (and, with `--host 0.0.0.0`, to the local
+network). It rejects requests whose `Host` header is a DNS name rather than a
+literal IP address or `localhost`, as defence against DNS-rebinding attacks
+from a malicious web page you have open in another tab — but it is still a
+local inspectability convenience, not part of the classifier loop's
+outbound-only guarantee.
 
 **Bind-mount ownership note**: the container's non-root user has a fixed
 UID that may not match the host user who created `~/.lustro-node-agent`

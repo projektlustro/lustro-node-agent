@@ -20,6 +20,7 @@ from node_agent import _ed25519_pure as ed25519
 from node_agent.classifier import StubClassifier
 from node_agent.client import NodeAgentClient
 from node_agent.crypto import PureKeyring
+from node_agent.joblog import public_record
 from node_agent.storage import BrowserStore
 from node_agent.transport import FetchBackend, TransportError
 
@@ -99,7 +100,7 @@ class _BrowserNode:
         return self._ensure_keyring().public_key_raw_b64()
 
     def register(self) -> str:
-        self._ensure_client().register_agent(http=self._http)
+        self._ensure_client().register_agent(http=self._http, allow_nonce=True)
         self._registered = True
         return self.pubkey()
 
@@ -108,7 +109,7 @@ class _BrowserNode:
         posted result, or None when there is no work (204)."""
         client = self._ensure_client()
         if not self._registered:
-            client.register_agent(http=self._http)
+            client.register_agent(http=self._http, allow_nonce=True)
             self._registered = True
         return client.pull_and_process(http=self._http)
 
@@ -146,10 +147,7 @@ class _BrowserNode:
 
             # Slice unshipped rows (oldest first) and strip scraper content that
             # must never leave the volunteer machine.
-            stripped_rows = [
-                {k: v for k, v in row.items() if k not in ("text_preview", "raw")}
-                for row in rows[cursor:]
-            ]
+            stripped_rows = [public_record(row) for row in rows[cursor:]]
 
             if not stripped_rows:
                 _set_ship_cursor(len(rows))

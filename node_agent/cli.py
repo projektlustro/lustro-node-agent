@@ -17,7 +17,7 @@ from pathlib import Path
 
 from node_agent.classifier import ModelClassifier, StubClassifier
 from node_agent.client import DEFAULT_SEEN_PATH, NodeAgentClient
-from node_agent.joblog import DEFAULT_JOBLOG_PATH, JobLog
+from node_agent.joblog import DEFAULT_JOBLOG_PATH, JobLog, public_record
 from node_agent.keys import DEFAULT_KEY_PATH, ensure_keypair
 
 STATE_DIR = Path.home() / ".lustro-node-agent"
@@ -146,7 +146,10 @@ def cmd_run(args: argparse.Namespace) -> int:
         STATE_DIR.mkdir(parents=True, exist_ok=True)
         invite_token = os.environ.get("LUSTRO_NODE_INVITE_TOKEN", "")
         if not invite_token:
-            _print_ok("no invite token set — attempting open registration")
+            _print_ok(
+                "no invite token set — trying open registration "
+                "(production cores require an invite)"
+            )
         try:
             client.register_agent(invite_token=invite_token)
             registered_path.write_text(keys.public_key_raw_b64(), encoding="utf-8")
@@ -189,7 +192,7 @@ def cmd_dump_log(args: argparse.Namespace) -> int:
         print(f"no jobs logged yet ({joblog.path})")
         return 0
     for row in rows:
-        print(json.dumps(row, ensure_ascii=False))
+        print(json.dumps(public_record(row), ensure_ascii=False))
     return 0
 
 

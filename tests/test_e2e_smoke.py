@@ -130,15 +130,32 @@ def test_cli_dump_log_and_leave(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(cli, "DEFAULT_JOBLOG_PATH", joblog_path)
     monkeypatch.setattr(cli, "DEFAULT_KEY_PATH", key_path)
 
-    # Seed a job log + a key so there is state to inspect and to delete.
-    JobLog(joblog_path).append({"event": "wu_processed", "wu_id": "wu-1"})
+    # Seed a job log with the fields dump-log must never print in its default
+    # privacy-safe view, plus a key so there is state to inspect and delete.
+    JobLog(joblog_path).append(
+        {
+            "event": "wu_processed",
+            "wu_id": "wu-1",
+            "labels": ["disinfo"],
+            "score": 0.9,
+            "text_preview": "SCRAPED_POST_TEXT",
+            "result_body": {"agent_sig": "RESULT_SIGNATURE"},
+        }
+    )
+    JobLog(joblog_path).append(
+        {"event": "_parse_error", "raw": "RAW_ADVERSARY_CONTENT"}
+    )
     ensure_keypair(key_path)
     assert key_path.exists()
 
-    # dump-log prints the entry.
+    # dump-log prints the audit metadata but not scraped content, raw lines or
+    # signatures.
     assert cli.main(["dump-log"]) == 0
     out = capsys.readouterr().out
     assert "wu_processed" in out and "wu-1" in out
+    assert "SCRAPED_POST_TEXT" not in out
+    assert "RESULT_SIGNATURE" not in out
+    assert "RAW_ADVERSARY_CONTENT" not in out
 
     # leave deletes EVERYTHING in one command.
     assert cli.main(["leave"]) == 0

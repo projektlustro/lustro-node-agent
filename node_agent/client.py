@@ -47,7 +47,7 @@ except ModuleNotFoundError:  # WASM/Pyodide: FetchBackend is always supplied
 from node_agent.classifier import Classifier
 from node_agent.core_pin import CorePinError, verify_wu_signature
 from node_agent.egress import EgressGuard
-from node_agent.joblog import JobLog
+from node_agent.joblog import JobLog, public_record
 from node_agent.keys import AgentKeys
 
 
@@ -497,17 +497,24 @@ class NodeAgentClient:
         return {**body, "text_preview": text_preview}
 
     def register_agent(
-        self, http: httpx.Client | None = None, invite_token: str = ""
+        self,
+        http: httpx.Client | None = None,
+        invite_token: str = "",
+        allow_nonce: bool = False,
     ) -> None:
         """Register this node with the edge on first run.
 
         A production core gates registration behind an operator-minted invite
         token (LUSTRO node N3): pass it here (the CLI reads
-        LUSTRO_NODE_INVITE_TOKEN). Public browser WASM volunteers have no
-        invite; they round-trip ``GET /v1/wu/agent-nonce`` and present the
-        server-issued one-time ``agent_nonce`` instead (LE-2). A dev/local
-        core leaves registration open — a nonce is still harmless there.
-        
+        LUSTRO_NODE_INVITE_TOKEN). If no invite is supplied, the CLI sends the
+        bare public key and lets the core decide; it must never silently fall
+        back to the browser nonce path.
+
+        Only the public browser WASM node passes ``allow_nonce=True``: it has
+        no invite and round-trips ``GET /v1/wu/agent-nonce`` to present the
+        server-issued one-time ``agent_nonce`` (LE-2). A dev/local core leaves
+        registration open, so an invite is optional there.
+
         Security: Implements rate limiting to prevent resource exhaustion from
         repeated failed registration attempts.
         """
@@ -524,10 +531,11 @@ class NodeAgentClient:
             try:
                 if invite_token:
                     body["invite_token"] = invite_token
-                else:
-                    # LE-2: forgeable Origin headers are gone; the public WASM path
-                    # must present a nonce the core minted. Docker agents with an
-                    # invite skip this branch.
+                elif allow_nonce:
+                    # LE-2: only the browser WASM node uses this public
+                    # enrollment path. The CLI leaves allow_nonce=False so a
+                    # missing invite fails closed instead of enrolling itself
+                    # through the nonce endpoint.
                     nonce_url = self._egress.check(f"{self._edge}/v1/wu/agent-nonce")
                     nonce_resp = client.get(nonce_url)
                     nonce_resp.raise_for_status()
@@ -661,10 +669,9 @@ class NodeAgentClient:
                 rec = json.loads(line)
             except json.JSONDecodeError:
                 rec = {"event": "_parse_error"}
-            # Scraped content must never leave the volunteer machine.
-            rec.pop("text_preview", None)
-            rec.pop("raw", None)
-            rows.append(rec)
+            # Scraped content and result signatures must never leave the
+            # volunteer machine through the log relay.
+            rows.append(public_record(rec))
 
         batch_bytes = json.dumps(
             rows, sort_keys=True, separators=(",", ":"), ensure_ascii=False

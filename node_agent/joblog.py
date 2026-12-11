@@ -12,6 +12,32 @@ from pathlib import Path
 
 DEFAULT_JOBLOG_PATH = Path.home() / ".lustro-node-agent" / "joblog.jsonl"
 
+# Fields that must not appear in a default inspection or log-shipping view.
+# The raw append-only file stays volunteer-owned for audit; every built-in
+# reader (dump-log, serve-log, node-logs shipping) uses ``public_record`` so
+# scraped post text and result signatures are not exposed by accident.
+_SENSITIVE_KEYS = frozenset({"text_preview", "raw", "agent_sig"})
+
+
+def public_record(record: dict) -> dict:
+    """Return a recursively redacted copy safe for default inspection."""
+    if not isinstance(record, dict):
+        return record
+    cleaned: dict = {}
+    for key, value in record.items():
+        if key in _SENSITIVE_KEYS:
+            continue
+        if isinstance(value, dict):
+            cleaned[key] = public_record(value)
+        elif isinstance(value, list):
+            cleaned[key] = [
+                public_record(item) if isinstance(item, dict) else item
+                for item in value
+            ]
+        else:
+            cleaned[key] = value
+    return cleaned
+
 
 class JobLog:
     def __init__(

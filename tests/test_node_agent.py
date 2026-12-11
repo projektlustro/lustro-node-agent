@@ -1256,15 +1256,31 @@ def test_register_agent_sends_invite_token_when_provided(tmp_path):
     assert http.gets == []
 
 
-def test_register_agent_fetches_nonce_when_invite_absent(tmp_path):
-    # LE-2: public WASM / invite-less path must round-trip GET /agent-nonce and
-    # present the server-issued nonce (never forge Origin headers).
+def test_register_agent_without_invite_never_uses_nonce_by_default(tmp_path):
+    # The CLI must fail closed without an invite. It used to fetch a browser
+    # nonce here, which turned the public WASM enrollment path into an invite
+    # bypass for any CLI client.
     keys = _agent_keys(tmp_path)
     jl = JobLog(tmp_path / "joblog.jsonl")
     client = NodeAgentClient("https://edge.example.com", StubClassifier(), keys, jl)
     http = _CapturingHttp(nonce="nonce-abc")
 
     client.register_agent(http=http)
+
+    assert "invite_token" not in http.sent_json
+    assert "agent_nonce" not in http.sent_json
+    assert http.gets == []
+
+
+def test_register_agent_uses_nonce_only_for_explicit_browser_flow(tmp_path):
+    # LE-2: the public WASM node opts in explicitly; it round-trips
+    # GET /agent-nonce and presents the server-issued nonce.
+    keys = _agent_keys(tmp_path)
+    jl = JobLog(tmp_path / "joblog.jsonl")
+    client = NodeAgentClient("https://edge.example.com", StubClassifier(), keys, jl)
+    http = _CapturingHttp(nonce="nonce-abc")
+
+    client.register_agent(http=http, allow_nonce=True)
 
     assert "invite_token" not in http.sent_json
     assert http.sent_json["agent_nonce"] == "nonce-abc"
@@ -1277,7 +1293,7 @@ def test_register_agent_fetches_nonce_when_invite_absent(tmp_path):
 def _make_joblog_with_entries(tmp_path):
     """Create a joblog with entries containing text_preview and _parse_error.raw."""
     jl = JobLog(tmp_path / "joblog.jsonl")
-    jl.append({"event": "wu_processed", "wu_id": "wu-1", "labels": ["disinfo"], "score": 0.9, "text_preview": "First 200 chars of scraped content"})
+    jl.append({"event": "wu_processed", "wu_id": "wu-1", "labels": ["disinfo"], "score": 0.9, "text_preview": "First 200 chars of scraped content", "result_body": {"agent_sig": "sensitive-signature"}})
     jl.append({"event": "wu_processed", "wu_id": "wu-2", "labels": ["benign"], "score": 0.1, "text_preview": "Another scraped post preview"})
     jl.append({"event": "_parse_error", "raw": "<html>adversary controlled content</html>"})
     return jl
@@ -1361,9 +1377,13 @@ def test_ship_logs_signs_batch_and_strips_content(tmp_path, monkeypatch):
     import base64
     batch_json = json.loads(base64.b64decode(body["batch_bytes"]))
 
-    # Verify text_preview is stripped
+    # Verify scraped content and signatures are stripped recursively.
     for entry in batch_json:
         assert "text_preview" not in entry
+        assert "agent_sig" not in entry
+        result_body = entry.get("result_body")
+        if isinstance(result_body, dict):
+            assert "agent_sig" not in result_body
 
     # Verify _parse_error.raw is stripped
     for entry in batch_json:

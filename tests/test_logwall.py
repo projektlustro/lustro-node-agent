@@ -73,6 +73,29 @@ def test_logwall_html_and_api(running_server):
     assert r.status_code == 404
 
 
+def test_logwall_api_redacts_scraped_content_and_signatures(running_server):
+    base, joblog = running_server
+    JobLog(joblog).append(
+        {
+            "event": "wu_processed",
+            "wu_id": "wu-sensitive",
+            "text_preview": "SCRAPED_POST_TEXT",
+            "result_body": {"agent_sig": "RESULT_SIGNATURE"},
+        }
+    )
+    JobLog(joblog).append(
+        {"event": "_parse_error", "raw": "RAW_ADVERSARY_CONTENT"}
+    )
+
+    r = httpx.get(f"{base}/api/log")
+    assert r.status_code == 200
+    payload = json.dumps(r.json())
+    assert "SCRAPED_POST_TEXT" not in payload
+    assert "RESULT_SIGNATURE" not in payload
+    assert "RAW_ADVERSARY_CONTENT" not in payload
+    assert r.json()[0]["wu_id"] == "wu-sensitive"
+
+
 def test_logwall_rejects_write_methods(running_server):
     base, _ = running_server
     for method in ("POST", "PUT", "DELETE", "PATCH"):

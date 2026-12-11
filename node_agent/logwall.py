@@ -13,7 +13,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from node_agent.joblog import DEFAULT_JOBLOG_PATH, JobLog
+from node_agent.joblog import DEFAULT_JOBLOG_PATH, JobLog, public_record
 
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8787
@@ -330,7 +330,10 @@ class LogWallHandler(BaseHTTPRequestHandler):
                 413, {"error": "job log too large for API; use dump-log"}
             )
             return
-        records = JobLog(self._joblog_path, create=False).read_all()
+        records = [
+            public_record(r)
+            for r in JobLog(self._joblog_path, create=False).read_all()
+        ]
         if "event" in params:
             allowed = set(params["event"])
             records = [r for r in records if r.get("event") in allowed]
@@ -371,7 +374,7 @@ class LogWallHandler(BaseHTTPRequestHandler):
                 if record is None:
                     self.wfile.write(b": keep-alive\n\n")
                 else:
-                    payload = json.dumps(record, ensure_ascii=False)
+                    payload = json.dumps(public_record(record), ensure_ascii=False)
                     self.wfile.write(f"data: {payload}\n\n".encode("utf-8"))
                 self.wfile.flush()
                 time.sleep(SSE_INTERVAL)
